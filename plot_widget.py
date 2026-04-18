@@ -154,6 +154,42 @@ class PlotWidget(QWidget):
     def get_filtered_data(self):
         return self.filtered_data if self.filtered_data is not None else self.fcs_data
 
+    def _filter_positive_xy(self, x_data, y_data):
+        x_arr = np.asarray(x_data)
+        y_arr = np.asarray(y_data)
+        mask = np.isfinite(x_arr) & np.isfinite(y_arr) & (x_arr > 0) & (y_arr > 0)
+        return x_arr[mask], y_arr[mask]
+
+    def _set_log_axes(self):
+        self.ax.set_xscale('log', nonpositive='clip')
+        self.ax.set_yscale('log', nonpositive='clip')
+
+    def _is_compact_view(self):
+        # 非放大模式下画板通常较小，使用更紧凑的坐标样式以放大图面占比
+        return self.width() < 900 or self.height() < 650
+
+    def _apply_axes_layout_style(self):
+        compact = self._is_compact_view()
+        if compact:
+            self.figure.subplots_adjust(left=0.08, right=0.995, top=0.96, bottom=0.09)
+            title_size = 10
+            label_size = 9
+            tick_size = 7
+            legend_size = 7
+        else:
+            self.figure.subplots_adjust(left=0.12, right=0.98, top=0.93, bottom=0.12)
+            title_size = 13
+            label_size = 11
+            tick_size = 9
+            legend_size = 9
+
+        self.ax.tick_params(axis='both', labelsize=tick_size, pad=1)
+        self.ax.xaxis.label.set_size(label_size)
+        self.ax.yaxis.label.set_size(label_size)
+        self.ax.title.set_size(title_size)
+        if self.ax.get_legend() is not None:
+            self.ax.legend(fontsize=legend_size)
+
     def _invalidate_selection_blit(self):
         self._selection_blit_bg = None
         self._selection_blit_ready = False
@@ -179,16 +215,7 @@ class PlotWidget(QWidget):
         self.figure, self.ax = plt.subplots(figsize=(12, 9), tight_layout=True)
         self.figure.patch.set_facecolor('#f0f7ff')
         self.ax.set_facecolor('#ffffff')
-        # 调整布局参数，增加边距
-        self.figure.subplots_adjust(left=0.15, right=0.95, top=0.9, bottom=0.15)
-        # 增大字体大小
-        plt.rcParams.update({
-            'font.size': 12,
-            'axes.titlesize': 14,
-            'axes.labelsize': 12,
-            'xtick.labelsize': 10,
-            'ytick.labelsize': 10
-        })
+        self._apply_axes_layout_style()
         self.canvas = FigureCanvas(self.figure)
         toolbar = NavigationToolbar(self.canvas, self)
 
@@ -245,6 +272,10 @@ class PlotWidget(QWidget):
             try:
                 x_data = data.iloc[:, self.current_x_col].values
                 y_data = data.iloc[:, self.current_y_col].values
+                x_data, y_data = self._filter_positive_xy(x_data, y_data)
+
+                if len(x_data) == 0:
+                    raise ValueError("当前坐标轴下没有可用于对数坐标的正数数据")
 
                 n_pts = len(x_data)
 
@@ -281,22 +312,26 @@ class PlotWidget(QWidget):
                     contour = self.ax.contourf(X, Y, H.T, levels=10, cmap='viridis', alpha=0.8)
                     # 添加colorbar，使用固定的位置
                     self._colorbar = self.figure.colorbar(contour, ax=self.ax, label='密度', fraction=0.046, pad=0.04)
+                self._set_log_axes()
             except Exception as e:
                 print(f"绘制图表错误: {e}")
                 # 绘制一个简单的散点图作为 fallback
                 try:
                     x_data = data.iloc[:, self.current_x_col].values
                     y_data = data.iloc[:, self.current_y_col].values
+                    x_data, y_data = self._filter_positive_xy(x_data, y_data)
                     self.ax.scatter(x_data[:10000], y_data[:10000], alpha=0.6, s=10, c='blue')
+                    self._set_log_axes()
                 except Exception:
                     pass
 
             try:
-                if len(self.selected_points) > 0 and x_data is not None and len(x_data) > 0:
-                    valid_indices = self.selected_points[self.selected_points < len(x_data)]
+                if len(self.selected_points) > 0:
+                    valid_indices = self.selected_points[self.selected_points < len(data)]
                     if len(valid_indices) > 0:
-                        selected_x = x_data[valid_indices]
-                        selected_y = y_data[valid_indices]
+                        selected_x = data.iloc[valid_indices, self.current_x_col].values
+                        selected_y = data.iloc[valid_indices, self.current_y_col].values
+                        selected_x, selected_y = self._filter_positive_xy(selected_x, selected_y)
                         self.ax.scatter(selected_x, selected_y, c=self.selected_points_color, alpha=0.8, s=15, label='选中点')
                         self.ax.legend()
             except Exception as e:
@@ -318,7 +353,12 @@ class PlotWidget(QWidget):
             )
             self.ax.grid(True, alpha=0.35, color='#b0cfe8', linestyle='-', linewidth=0.6)
         else:
-            self.ax.text(0.5, 0.5, '请加载FCS文件', ha='center', va='center', transform=self.ax.transAxes, fontsize=16)
+            empty_fontsize = 12 if self._is_compact_view() else 16
+            self.ax.text(
+                0.5, 0.5, '请加载FCS文件',
+                ha='center', va='center',
+                transform=self.ax.transAxes, fontsize=empty_fontsize
+            )
             self.ax.set_xlabel('X轴')
             self.ax.set_ylabel('Y轴')
             self.ax.set_title('FCS文件散点图框选工具')
@@ -326,8 +366,7 @@ class PlotWidget(QWidget):
         if self.selection_shape:
             self.ax.add_patch(self.selection_shape)
 
-        # 重新设置布局参数，确保图表大小保持一致
-        self.figure.subplots_adjust(left=0.15, right=0.95, top=0.9, bottom=0.15)
+        self._apply_axes_layout_style()
 
         self.canvas.draw()
 

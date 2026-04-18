@@ -92,6 +92,10 @@ class AnalysisWidget(QWidget):
         """设置选中点索引"""
         self.selected_indices = indices
         self.update_chart()
+
+    def _positive_values(self, values):
+        arr = np.asarray(values)
+        return arr[np.isfinite(arr) & (arr > 0)]
     
     def update_chart(self):
         """根据选择的图表类型更新图表"""
@@ -128,19 +132,25 @@ class AnalysisWidget(QWidget):
     def plot_histogram(self, param_name):
         """绘制直方图"""
         ax = self.figure.add_subplot(111)
-        param_data = self.data[param_name]
+        param_data = self._positive_values(self.data[param_name])
+        if len(param_data) == 0:
+            ax.text(0.5, 0.5, "无正数数据，无法使用对数坐标", ha='center', va='center', transform=ax.transAxes)
+            return
         
         # 绘制整体数据直方图
         ax.hist(param_data, bins=50, alpha=0.7, label='全部数据', color='lightblue')
         
         # 如果有选中数据，绘制选中数据的直方图
         if self.selected_indices:
-            selected_data = self.data.iloc[self.selected_indices][param_name]
-            ax.hist(selected_data, bins=50, alpha=0.7, label='选中数据', color='red')
+            selected_data = self._positive_values(self.data.iloc[self.selected_indices][param_name])
+            if len(selected_data) > 0:
+                ax.hist(selected_data, bins=50, alpha=0.7, label='选中数据', color='red')
         
         ax.set_title(f'{param_name} - 直方图')
         ax.set_xlabel(param_name)
         ax.set_ylabel('频数')
+        ax.set_xscale('log', nonpositive='clip')
+        ax.set_yscale('log', nonpositive='clip')
         ax.legend()
         ax.grid(True, alpha=0.3)
     
@@ -171,7 +181,10 @@ class AnalysisWidget(QWidget):
     def plot_line_chart(self, param_name):
         """绘制折线图（时间序列或排序后的数据）"""
         ax = self.figure.add_subplot(111)
-        param_data = self.data[param_name]
+        param_data = self._positive_values(self.data[param_name])
+        if len(param_data) == 0:
+            ax.text(0.5, 0.5, "无正数数据，无法使用对数坐标", ha='center', va='center', transform=ax.transAxes)
+            return
         
         # 对数据进行排序以便绘制折线图
         sorted_data = np.sort(param_data)
@@ -180,13 +193,15 @@ class AnalysisWidget(QWidget):
         
         # 如果有选中数据，绘制选中数据的折线
         if self.selected_indices:
-            selected_data = self.data.iloc[self.selected_indices][param_name]
-            sorted_selected = np.sort(selected_data)
-            ax.plot(sorted_selected, 'r-', label='选中数据', alpha=0.7)
+            selected_data = self._positive_values(self.data.iloc[self.selected_indices][param_name])
+            if len(selected_data) > 0:
+                sorted_selected = np.sort(selected_data)
+                ax.plot(sorted_selected, 'r-', label='选中数据', alpha=0.7)
         
         ax.set_title(f'{param_name} - 折线图')
         ax.set_xlabel('数据点索引')
         ax.set_ylabel(param_name)
+        ax.set_yscale('log', nonpositive='clip')
         ax.legend()
         ax.grid(True, alpha=0.3)
     
@@ -210,25 +225,34 @@ class AnalysisWidget(QWidget):
                 if i == j:
                     # 对角线显示直方图
                     # 限制数据点数量
-                    n_points = len(data_subset[col1])
+                    diag_data = self._positive_values(data_subset[col1])
+                    n_points = len(diag_data)
                     if n_points > 10000:
-                        sample_data = data_subset[col1].sample(10000)
+                        sample_data = np.random.choice(diag_data, 10000, replace=False)
                         ax.hist(sample_data, bins=30, alpha=0.7)
-                    else:
-                        ax.hist(data_subset[col1], bins=30, alpha=0.7)
+                    elif n_points > 0:
+                        ax.hist(diag_data, bins=30, alpha=0.7)
+                    ax.set_xscale('log', nonpositive='clip')
+                    ax.set_yscale('log', nonpositive='clip')
                     ax.set_title(col1)
                 else:
                     # 非对角线显示散点图
                     # 限制数据点数量，避免内存溢出
-                    n_points = len(data_subset)
+                    x_values = np.asarray(data_subset[col2])
+                    y_values = np.asarray(data_subset[col1])
+                    positive_mask = (
+                        np.isfinite(x_values) & np.isfinite(y_values) & (x_values > 0) & (y_values > 0)
+                    )
+                    x_values = x_values[positive_mask]
+                    y_values = y_values[positive_mask]
+                    n_points = len(x_values)
                     if n_points > 5000:
                         sample_indices = np.random.choice(n_points, 5000, replace=False)
-                        sample_data = data_subset.iloc[sample_indices]
-                        ax.scatter(sample_data[col2], sample_data[col1], 
-                                  alpha=0.6, s=5)  # 减小点的大小
-                    else:
-                        ax.scatter(data_subset[col2], data_subset[col1], 
-                                  alpha=0.6, s=5)  # 减小点的大小
+                        ax.scatter(x_values[sample_indices], y_values[sample_indices], alpha=0.6, s=5)
+                    elif n_points > 0:
+                        ax.scatter(x_values, y_values, alpha=0.6, s=5)
+                    ax.set_xscale('log', nonpositive='clip')
+                    ax.set_yscale('log', nonpositive='clip')
                     ax.set_xlabel(col2)
                     ax.set_ylabel(col1)
         

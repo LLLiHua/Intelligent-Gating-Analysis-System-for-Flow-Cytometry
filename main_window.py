@@ -3,7 +3,7 @@ from PyQt5.QtWidgets import (QMainWindow, QVBoxLayout, QHBoxLayout,
                              QWidget, QPushButton, QLabel, QTextEdit, QGroupBox,
                              QFormLayout, QComboBox, QFileDialog, QMessageBox,
                              QRadioButton, QButtonGroup,
-                             QMenu, QFrame, QSplitter, QScrollArea, QToolButton,
+                             QMenu, QFrame, QSplitter, QScrollArea, QToolButton, QAction,
                              QSizePolicy, QStackedWidget, QSlider, QSpinBox, QDoubleSpinBox)
 from PyQt5.QtCore import Qt, QPoint, QRect, QSize, pyqtSignal
 import numpy as np
@@ -162,6 +162,7 @@ class PlotPanel(QFrame):
     def __init__(self, plot_widget, parent=None):
         super().__init__(parent)
         self.plot_widget = plot_widget
+        self.mapping_mode = "strong"  # strong / weak
         self.setFrameStyle(QFrame.Box)
         self.setLineWidth(2)
         self.setStyleSheet("""
@@ -191,6 +192,22 @@ class PlotPanel(QFrame):
         
         # 启用鼠标跟踪
         self.setMouseTracking(True)
+        self._update_mapping_tooltip()
+
+    def set_mapping_mode(self, mode):
+        if mode not in ("strong", "weak"):
+            return
+        if self.mapping_mode == mode:
+            return
+        self.mapping_mode = mode
+        if self.mapping_mode == "weak":
+            # 切到弱映射时立即清空该画板历史框选，避免保留映射残留效果
+            self.plot_widget.clear_selection()
+        self._update_mapping_tooltip()
+
+    def _update_mapping_tooltip(self):
+        mode_text = "强映射" if self.mapping_mode == "strong" else "弱映射"
+        self.setToolTip(f"当前映射模式: {mode_text}")
         
     def mousePressEvent(self, event):
         """鼠标按下事件"""
@@ -222,12 +239,33 @@ class PlotPanel(QFrame):
     def contextMenuEvent(self, event):
         """右键菜单事件"""
         menu = QMenu(self)
+        mapping_menu = menu.addMenu("映射模式")
+        strong_mapping_action = QAction("强映射", self)
+        strong_mapping_action.setCheckable(True)
+        strong_mapping_action.setChecked(self.mapping_mode == "strong")
+        mapping_menu.addAction(strong_mapping_action)
+
+        weak_mapping_action = QAction("弱映射", self)
+        weak_mapping_action.setCheckable(True)
+        weak_mapping_action.setChecked(self.mapping_mode == "weak")
+        mapping_menu.addAction(weak_mapping_action)
+
+        menu.addSeparator()
+        clear_selection_action = menu.addAction("取消数据框选")
+        menu.addSeparator()
         enlarge_action = menu.addAction("放大")
         menu.addSeparator()
         close_action = menu.addAction("关闭画板")
         action = menu.exec_(event.globalPos())
 
-        if action == enlarge_action:
+        if action == strong_mapping_action:
+            self.set_mapping_mode("strong")
+        elif action == weak_mapping_action:
+            self.set_mapping_mode("weak")
+        elif action == clear_selection_action:
+            # 仅清除当前子画板框选，不影响其它画板
+            self.plot_widget.clear_selection()
+        elif action == enlarge_action:
             self.enlarge_requested.emit(self)
         elif action == close_action:
             self.closed.emit(self)
@@ -789,11 +827,10 @@ class MainWindow(QMainWindow):
             self.select_btn.setChecked(False)
             return
         self.select_btn.setText("停止框选" if checked else "开始框选")
-        # 同步到所有画板
+        # 仅同步“是否处于框选状态”，不要在停止时再人工触发一次选择完成，
+        # 否则会用空/旧选择覆盖刚完成的真实框选结果，导致多画板逻辑错乱。
         for panel in self.canvas_container.get_panels():
             panel.plot_widget.start_selection(checked)
-            if not checked:
-                self.on_selection_finished(panel.plot_widget.selected_points)
 
     def clear_selection(self):
         """清除选择"""
@@ -819,6 +856,26 @@ class MainWindow(QMainWindow):
 
     def on_selection_finished(self, selected_indices):
         """处理选择完成事件 - 核心功能：跨画板同步选中点"""
+        source_widget = self.sender()
+        source_panel = None
+        if isinstance(source_widget, PlotWidget):
+            for panel in self.canvas_container.get_panels():
+                if panel.plot_widget is source_widget:
+                    source_panel = panel
+                    break
+
+        # 弱映射选择是一次性任务：只在当前画板生效，不进入全局映射队列
+        if source_panel is not None and source_panel.mapping_mode == "weak":
+            count = len(selected_indices)
+            self.stats_label.setText(f"选中点数: {count}")
+            if count > 0 and self.fcs_data is not None:
+                selected_data = self.fcs_data.iloc[selected_indices]
+                self.details_text.setText(str(selected_data.describe()))
+            else:
+                self.details_text.clear()
+            return
+
+        # 强映射选择进入全局队列：用于后续新建画板继承、分析、导出等功能
         self.selected_points = selected_indices
         count = len(self.selected_points)
         self.stats_label.setText(f"选中点数: {count}")
@@ -827,9 +884,13 @@ class MainWindow(QMainWindow):
             self.details_text.setText(str(selected_data.describe()))
         else:
             self.details_text.clear()
-        
-        # 关键：同步选中点到所有画板（跨画板同步的核心逻辑）
+
+        # 强映射：同步到其它强映射画板；弱映射不接收
         for panel in self.canvas_container.get_panels():
+            if panel is source_panel:
+                continue
+            if panel.mapping_mode == "weak":
+                continue
             panel.plot_widget.set_selected_points(self.selected_points)
             
     def on_axis_changed(self, axis, index):

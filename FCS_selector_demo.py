@@ -294,21 +294,42 @@ class ScatterSelector(QMainWindow):
             # 获取当前选择的列数据
             x_data = self.fcs_data.iloc[:, self.current_x_col].values
             y_data = self.fcs_data.iloc[:, self.current_y_col].values
+            positive_mask = (
+                np.isfinite(x_data) & np.isfinite(y_data) & (x_data > 0) & (y_data > 0)
+            )
+            x_data = x_data[positive_mask]
+            y_data = y_data[positive_mask]
 
             x_label = self.column_names[self.current_x_col]
             y_label = self.column_names[self.current_y_col]
 
-            # 绘制散点图
-            self.scatter = self.ax.scatter(x_data, y_data, alpha=0.6, s=10, c='blue')
+            if len(x_data) == 0:
+                self.ax.text(
+                    0.5, 0.5, '当前坐标轴无正数数据，无法使用对数坐标',
+                    horizontalalignment='center', verticalalignment='center',
+                    transform=self.ax.transAxes, fontsize=12
+                )
+            else:
+                # 绘制散点图
+                self.scatter = self.ax.scatter(x_data, y_data, alpha=0.6, s=10, c='blue')
 
-            # 如果有选中的点，用红色显示
-            if len(self.selected_points) > 0:
-                selected_x = x_data[self.selected_points]
-                selected_y = y_data[self.selected_points]
-                self.selected_scatter = self.ax.scatter(selected_x, selected_y,
-                                                        c='red', alpha=0.8, s=15,
-                                                        label='选中点')
-                self.ax.legend()
+                # 如果有选中的点，用红色显示
+                if len(self.selected_points) > 0:
+                    valid_indices = self.selected_points[self.selected_points < len(self.fcs_data)]
+                    selected_x = self.fcs_data.iloc[valid_indices, self.current_x_col].values
+                    selected_y = self.fcs_data.iloc[valid_indices, self.current_y_col].values
+                    selected_mask = (
+                        np.isfinite(selected_x) & np.isfinite(selected_y) & (selected_x > 0) & (selected_y > 0)
+                    )
+                    if np.any(selected_mask):
+                        self.selected_scatter = self.ax.scatter(
+                            selected_x[selected_mask], selected_y[selected_mask],
+                            c='red', alpha=0.8, s=15, label='选中点'
+                        )
+                        self.ax.legend()
+
+                self.ax.set_xscale('log', nonpositive='clip')
+                self.ax.set_yscale('log', nonpositive='clip')
 
             self.ax.set_xlabel(x_label)
             self.ax.set_ylabel(y_label)
